@@ -43,6 +43,55 @@ Settings come from environment variables. Put them in a `.env` file in the proje
 - The server applies pending migrations automatically on start.
 - Tests use a fresh in-memory database with all migrations applied (`src/db/test-db.ts`).
 
+## Authentication
+
+> **Status: planned, not implemented yet.** This section describes the agreed design. See [ADR 0001](docs/adr/0001-opaque-session-tokens.md) and [ADR 0002](docs/adr/0002-no-self-registration.md). Remove this note when the code is in place.
+
+Only workers with an account can use the API. Every endpoint requires authentication except `GET /health` and `POST /auth/login`. New endpoints require it by default.
+
+### Creating a worker
+
+There is no public registration. Create a worker on the server:
+
+```sh
+npm run worker:create -- <username>
+```
+
+The script asks for the password twice and does not show it. The password must have at least 8 characters. Usernames are case-insensitive and unique.
+
+### Sessions
+
+1. Log in with `POST /auth/login` and get a session token.
+2. Send the token with every request in the `Authorization: Bearer <token>` header.
+3. A session lasts 12 hours from login. It is not extended by activity. Set `SESSION_TTL_HOURS` to change this.
+4. Log out with `POST /auth/logout`. It ends only the current session.
+
+A worker can have several sessions at the same time, for example on different devices.
+
+### `POST /auth/login`
+
+Request body: `{"username": "...", "password": "..."}`.
+
+- `200 {"token": "...", "expiresAt": "<ISO 8601>"}`: login succeeded.
+- `400 {"error": "..."}`: a field is missing or is not a string.
+- `401 {"error":"Invalid credentials"}`: the username or the password is wrong.
+
+### `POST /auth/logout`
+
+Requires authentication. Ends the current session.
+
+- `204` with no body.
+
+### `GET /auth/me`
+
+Requires authentication. Returns the current worker.
+
+- `200 {"id": 1, "username": "..."}`.
+
+### Unauthenticated requests
+
+A request to any protected route without a valid session token returns `401 {"error":"Unauthorized"}`. This also applies to unknown routes, so they do not reveal which routes exist.
+
 ## API
 
 ### `GET /health`
