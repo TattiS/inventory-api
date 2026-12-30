@@ -2,7 +2,7 @@
 
 Inventory management API for a small shop.
 
-Signed-in workers can create products, record receipts and write-offs, and see stock levels and the movement history of each product.
+Signed-in workers can create and change products, record receipts and write-offs, and see stock levels and the movement history of each product.
 
 ## Stack
 
@@ -138,6 +138,19 @@ Returns all products, sorted by name without regard to letter case, then by SKU.
 
 - `200` with the product.
 - `404 {"error":"Product not found"}`: the id is unknown or invalid.
+
+### `PATCH /products/:id`
+
+Changes a product. The request body has one or more of `name`, `sku` and `unit`, with the same rules as for `POST /products`. The movement history and the stock level stay the same.
+
+The unit can change only while the product has no movements, because another unit would change the meaning of the recorded quantities.
+
+- `200` with the changed product.
+- `400 {"error":"..."}`: a field is invalid, there is nothing to change, or the body is not valid JSON.
+- `404 {"error":"Product not found"}`: the id is unknown or invalid.
+- `409 {"error":"..."}`: another product has this SKU, or the unit is different and the product already has movements. The current SKU or unit of the product is not a conflict.
+
+A rejected request changes nothing.
 
 ### Movements
 

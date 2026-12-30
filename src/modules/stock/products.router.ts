@@ -13,9 +13,12 @@ import {
   findProduct,
   InvalidProductError,
   listProducts,
+  parseProductChanges,
   parseProductInput,
   type ProductView,
   SkuTakenError,
+  UnitFixedError,
+  updateProduct,
 } from './products.js';
 
 const PRODUCT_NOT_FOUND = { error: 'Product not found' };
@@ -35,6 +38,20 @@ export function createProductsRouter(db: Db): Router {
 
   router.get('/products/:id', (req, res) => {
     res.status(200).json(getProduct(db, req.params.id));
+  });
+
+  router.patch('/products/:id', express.json(), (req, res) => {
+    // Takes the write lock before the read, so no movement can appear between the check for
+    // movements and the change of the unit. See `postMovement` for the use of `db` here.
+    const updated = db.transaction(
+      () => {
+        const product = getProduct(db, req.params.id);
+        const changes = parseProductChanges(req.body ?? {});
+        return updateProduct(db, product, changes);
+      },
+      { behavior: 'immediate' },
+    );
+    res.status(200).json(updated);
   });
 
   router.post('/products/:id/receipts', express.json(), postMovement(db, 'receipt'));
@@ -92,7 +109,7 @@ const handleProductError: ErrorRequestHandler = (error, _req, res, next) => {
     res.status(400).json({ error: error.message });
     return;
   }
-  if (error instanceof SkuTakenError) {
+  if (error instanceof SkuTakenError || error instanceof UnitFixedError) {
     res.status(409).json({ error: error.message });
     return;
   }

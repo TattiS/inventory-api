@@ -26,6 +26,18 @@ function getWithSession(path: string) {
   return request(app).get(path).auth(token, { type: 'bearer' });
 }
 
+function patchProduct(id: number | string, body?: object) {
+  return request(app).patch(`/products/${id}`).auth(token, { type: 'bearer' }).send(body);
+}
+
+async function recordMovement(id: number, path: 'receipts' | 'write-offs', quantity: number) {
+  const response = await request(app)
+    .post(`/products/${id}/${path}`)
+    .auth(token, { type: 'bearer' })
+    .send({ quantity });
+  expect(response.status).toBe(201);
+}
+
 describe('POST /products', () => {
   it('creates a product with a stock level of 0', async () => {
     const response = await postProduct({ name: 'Green tea', sku: 'TEA-1', unit: 'pcs' });
@@ -200,11 +212,143 @@ describe('GET /products/:id', () => {
   );
 });
 
+describe('PATCH /products/:id', () => {
+  const GREEN_TEA = { name: 'Green tea', sku: 'TEA-1', unit: 'pcs' };
+
+  it.each([
+    ['the name', { name: ' Black tea ' }, { ...GREEN_TEA, name: 'Black tea' }],
+    ['the SKU', { sku: ' чай-1 ' }, { ...GREEN_TEA, sku: 'ЧАЙ-1' }],
+    ['the unit', { unit: 'kg' }, { ...GREEN_TEA, unit: 'kg' }],
+    [
+      'all fields at once',
+      { name: 'Coffee', sku: 'COF-1', unit: 'g' },
+      { name: 'Coffee', sku: 'COF-1', unit: 'g' },
+    ],
+  ])('changes %s and keeps the rest', async (_case, changes, expected) => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+    const other = (await postProduct({ ...GREEN_TEA, sku: 'TEA-2' })).body;
+
+    const response = await patchProduct(id, changes);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ id, ...expected, stockLevel: 0 });
+    expect((await getWithSession(`/products/${id}`)).body).toEqual(response.body);
+    expect((await getWithSession(`/products/${other.id}`)).body).toEqual(other);
+  });
+
+  it('keeps the history and the stock level after a change of name and SKU', async () => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+    await recordMovement(id, 'receipts', 5);
+    await recordMovement(id, 'write-offs', 2);
+    const history = (await getWithSession(`/products/${id}/movements`)).body;
+
+    const response = await patchProduct(id, { name: 'Black tea', sku: 'TEA-9' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.stockLevel).toBe(3);
+    expect(history.movements).toHaveLength(2);
+    expect((await getWithSession(`/products/${id}/movements`)).body).toEqual(history);
+  });
+
+  it.each([
+    ['no body', undefined],
+    ['none of the fields', { stockLevel: 5 }],
+    ['a null name', { name: null }],
+    ['a blank name', { name: '  ' }],
+    ['a name of 201 characters', { name: 'n'.repeat(201) }],
+    ['a non-string SKU', { sku: 1 }],
+    ['a blank SKU', { sku: '  ' }],
+    ['an SKU of 65 characters', { sku: 'S'.repeat(65) }],
+    ['an unknown unit', { unit: 'box' }],
+    ['an invalid unit with a valid name', { name: 'Black tea', unit: 'box' }],
+  ])('returns 400 and changes nothing for %s', async (_case, body) => {
+    const { body: product } = await postProduct(GREEN_TEA);
+
+    const response = await patchProduct(product.id, body);
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: expect.any(String) });
+    expect((await getWithSession(`/products/${product.id}`)).body).toEqual(product);
+  });
+
+  it.each([
+    ['the same SKU', 'TEA-2', 'TEA-2'],
+    ['another letter case', 'TEA-2', ' tea-2 '],
+    ['another letter case in Cyrillic', 'АБ-2', 'аб-2'],
+  ])('returns 409 and changes nothing for a taken SKU: %s', async (_case, taken, sku) => {
+    const { body: product } = await postProduct(GREEN_TEA);
+    await postProduct({ ...GREEN_TEA, sku: taken });
+
+    const response = await patchProduct(product.id, { name: 'Black tea', sku, unit: 'kg' });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: expect.any(String) });
+    expect((await getWithSession(`/products/${product.id}`)).body).toEqual(product);
+  });
+
+  it('accepts the current SKU of the product', async () => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+
+    const response = await patchProduct(id, { name: 'Black tea', sku: 'tea-1' });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ name: 'Black tea', sku: 'TEA-1' });
+  });
+
+  it('returns 409 and changes nothing for another unit after the first movement', async () => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+    await recordMovement(id, 'receipts', 5);
+    // Back to a stock level of 0: the movements still fix the unit.
+    await recordMovement(id, 'write-offs', 5);
+
+    const response = await patchProduct(id, { name: 'Black tea', sku: 'TEA-9', unit: 'kg' });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: expect.any(String) });
+    expect((await getWithSession(`/products/${id}`)).body).toEqual({
+      id,
+      ...GREEN_TEA,
+      stockLevel: 0,
+    });
+  });
+
+  it('accepts the current unit after the first movement', async () => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+    await recordMovement(id, 'receipts', 5);
+
+    const response = await patchProduct(id, { name: 'Black tea', unit: 'pcs' });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ name: 'Black tea', unit: 'pcs', stockLevel: 5 });
+  });
+
+  it('allows another unit when only other products have movements', async () => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+    const other = (await postProduct({ ...GREEN_TEA, sku: 'TEA-2' })).body;
+    await recordMovement(other.id, 'receipts', 5);
+
+    const response = await patchProduct(id, { unit: 'kg' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.unit).toBe('kg');
+  });
+
+  it.each(['2', '0', 'abc', '%'])('returns 404 for the id "%s"', async (id) => {
+    await postProduct(GREEN_TEA);
+
+    const response = await patchProduct(id, { name: 'Black tea' });
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'Product not found' });
+  });
+});
+
 describe('without a valid session', () => {
   it.each([
     ['post', '/products'],
     ['get', '/products'],
     ['get', '/products/1'],
+    ['patch', '/products/1'],
   ] as const)('returns 401 for %s %s', async (method, path) => {
     const response = await request(app)[method](path);
 
