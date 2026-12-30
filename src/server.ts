@@ -7,7 +7,7 @@ const config = loadConfig(process.env);
 const db = createDb(config.databaseFile);
 runMigrations(db);
 
-const app = createApp({ db });
+const app = createApp({ db, sessionTtlHours: config.sessionTtlHours });
 
 app.listen(config.port, (error) => {
   if (error) {

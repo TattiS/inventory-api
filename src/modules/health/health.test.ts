@@ -5,7 +5,7 @@ import { createTestDb } from '../../db/test-db.js';
 
 describe('GET /health', () => {
   it('returns 200 when the database is reachable', async () => {
-    const app = createApp({ db: createTestDb() });
+    const app = createApp({ db: createTestDb(), sessionTtlHours: 12 });
 
     const response = await request(app).get('/health');
 
@@ -17,7 +17,7 @@ describe('GET /health', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const db = createTestDb();
     db.$client.close();
-    const app = createApp({ db });
+    const app = createApp({ db, sessionTtlHours: 12 });
 
     const response = await request(app).get('/health');
 

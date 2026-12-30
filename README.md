@@ -35,6 +35,7 @@ Settings come from environment variables. Put them in a `.env` file in the proje
 | `npm run test:watch`  | Runs tests in watch mode.                                        |
 | `npm run typecheck`   | Checks types without emitting files.                             |
 | `npm run db:generate` | Generates a SQL migration from changes in `src/db/schema.ts`.    |
+| `npm run worker:create -- <username>` | Creates a worker account. Asks for the password.  |
 
 ## Database and migrations
 
@@ -45,7 +46,7 @@ Settings come from environment variables. Put them in a `.env` file in the proje
 
 ## Authentication
 
-> **Status: planned, not implemented yet.** This section describes the agreed design. See [ADR 0001](docs/adr/0001-opaque-session-tokens.md) and [ADR 0002](docs/adr/0002-no-self-registration.md). Remove this note when the code is in place.
+See [ADR 0001](docs/adr/0001-opaque-session-tokens.md) and [ADR 0002](docs/adr/0002-no-self-registration.md) for the design decisions.
 
 Only workers with an account can use the API. Every endpoint requires authentication except `GET /health` and `POST /auth/login`. New endpoints require it by default.
 
@@ -57,13 +58,13 @@ There is no public registration. Create a worker on the server:
 npm run worker:create -- <username>
 ```
 
-The script asks for the password twice and does not show it. The password must have at least 8 characters. Usernames are case-insensitive and unique.
+The script asks for the password twice and does not show it. The password must have at least 8 characters. Usernames are case-insensitive and unique; spaces around them are ignored.
 
 ### Sessions
 
 1. Log in with `POST /auth/login` and get a session token.
 2. Send the token with every request in the `Authorization: Bearer <token>` header.
-3. A session lasts 12 hours from login. It is not extended by activity. Set `SESSION_TTL_HOURS` to change this.
+3. A session lasts 12 hours from login. It is not extended by activity. Set `SESSION_TTL_HOURS` to change this (a positive number, at most 720, which is 30 days).
 4. Log out with `POST /auth/logout`. It ends only the current session.
 
 A worker can have several sessions at the same time, for example on different devices.
@@ -73,7 +74,7 @@ A worker can have several sessions at the same time, for example on different de
 Request body: `{"username": "...", "password": "..."}`.
 
 - `200 {"token": "...", "expiresAt": "<ISO 8601>"}`: login succeeded.
-- `400 {"error": "..."}`: a field is missing or is not a string.
+- `400 {"error": "..."}`: a field is missing or is not a string, or the body is not valid JSON.
 - `401 {"error":"Invalid credentials"}`: the username or the password is wrong.
 
 ### `POST /auth/logout`
@@ -101,14 +102,15 @@ Checks that the server is running and the database answers a query.
 - `200 {"status":"ok"}`: everything works.
 - `503 {"status":"error"}`: the database is unavailable.
 
-Unknown routes return `404 {"error":"Not Found"}`. Unhandled errors return `500 {"error":"Internal Server Error"}`.
+With a valid session, unknown routes return `404 {"error":"Not Found"}`. Unhandled errors return `500 {"error":"Internal Server Error"}`.
 
 ## Project structure
 
 ```
 src/
-  app.ts            createApp({ db }): builds the Express app
+  app.ts            createApp({ db, sessionTtlHours }): builds the Express app
   server.ts         entry point: config, database, migrations, listen
+  create-worker.ts  entry point of `npm run worker:create`
   config.ts         reads environment variables
   db/
     client.ts       opens the SQLite database
@@ -116,6 +118,7 @@ src/
     schema.ts       Drizzle table definitions
     test-db.ts      in-memory database for tests
   modules/
+    auth/           login, logout, current worker, session check for all other routes
     <feature>/      one folder per feature; tests sit next to the code
 drizzle/            generated SQL migrations
 ```
