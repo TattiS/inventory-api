@@ -143,6 +143,12 @@ function selectWithStockLevel(db: Db) {
     .groupBy(products.id);
 }
 
+function requirePresent(field: string, value: unknown): void {
+  if (value === undefined) {
+    throw new InvalidProductError(`${field} is required`);
+  }
+}
+
 function parseName(value: unknown): string {
   return parseText('name', value, MAX_NAME_LENGTH);
 }
@@ -157,11 +163,10 @@ function parseText(
   maxLength: number,
   normalize = (text: string) => text.trim(),
 ): string {
+  requirePresent(field, value);
   const text = typeof value === 'string' ? normalize(value) : '';
   if (text.length === 0 || text.length > maxLength) {
-    throw new InvalidProductError(
-      `${field} is required and must be a string of 1 to ${maxLength} characters`,
-    );
+    throw new InvalidProductError(`${field} must be a string of 1 to ${maxLength} characters`);
   }
   return text;
 }
@@ -175,9 +180,10 @@ function normalizeSku(sku: string): string {
 }
 
 function parseUnit(value: unknown): Product['unit'] {
+  requirePresent('unit', value);
   const unit = UNITS.find((known) => known === value);
   if (!unit) {
-    throw new InvalidProductError(`unit is required and must be one of: ${UNITS.join(', ')}`);
+    throw new InvalidProductError(`unit must be one of: ${UNITS.join(', ')}`);
   }
   return unit;
 }

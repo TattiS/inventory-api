@@ -96,6 +96,16 @@ describe('POST /products', () => {
     expect(response.body).toEqual({ error: expect.any(String) });
   });
 
+  it.each([
+    ['name', { sku: 'TEA-1', unit: 'pcs' }],
+    ['sku', { name: 'Green tea', unit: 'pcs' }],
+    ['unit', { name: 'Green tea', sku: 'TEA-1' }],
+  ])('says that a missing %s is required', async (field, body) => {
+    const response = await postProduct(body);
+
+    expect(response.body).toEqual({ error: `${field} is required` });
+  });
+
   it('stores the SKU trimmed and in upper case', async () => {
     const response = await postProduct({ name: 'Green tea', sku: ' чай-1a ', unit: 'pcs' });
 
@@ -269,6 +279,18 @@ describe('PATCH /products/:id', () => {
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: expect.any(String) });
     expect((await getWithSession(`/products/${product.id}`)).body).toEqual(product);
+  });
+
+  it.each([
+    [{ name: null }, 'name must be a string of 1 to 200 characters'],
+    [{ sku: '  ' }, 'sku must be a string of 1 to 64 characters'],
+    [{ unit: 'box' }, 'unit must be one of: pcs, kg, g, l, ml, m'],
+  ])('explains the rule for %j and does not call the field required', async (body, error) => {
+    const { id } = (await postProduct(GREEN_TEA)).body;
+
+    const response = await patchProduct(id, body);
+
+    expect(response.body).toEqual({ error });
   });
 
   it.each([
