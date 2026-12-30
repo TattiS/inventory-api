@@ -1,6 +1,7 @@
-import { eq } from 'drizzle-orm';
+import { eq, getTableColumns, sql } from 'drizzle-orm';
 import type { Db } from '../../db/client.js';
-import { products, UNITS, type Product } from '../../db/schema.js';
+import { movements, products, UNITS, type Product } from '../../db/schema.js';
+import { fromThousandths } from './quantity.js';
 
 const MAX_NAME_LENGTH = 200;
 const MAX_SKU_LENGTH = 64;
@@ -42,23 +43,35 @@ export function createProduct(db: Db, input: ProductInput): ProductView {
   if (!product) {
     throw new SkuTakenError(`A product with the SKU "${input.sku}" already exists`);
   }
-  return toView(product);
+  return toView({ ...product, stockLevelThousandths: 0 });
 }
 
 /** Sorted by name without regard to letter case, then by SKU. */
 export function listProducts(db: Db): ProductView[] {
   // Not sorted in SQL: the SQLite functions ignore the case of Latin letters only.
-  return db
-    .select()
-    .from(products)
+  return selectWithStockLevel(db)
     .all()
     .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.sku, b.sku))
     .map(toView);
 }
 
 export function findProduct(db: Db, id: number): ProductView | undefined {
-  const product = db.select().from(products).where(eq(products.id, id)).get();
+  const product = selectWithStockLevel(db).where(eq(products.id, id)).get();
   return product && toView(product);
+}
+
+function selectWithStockLevel(db: Db) {
+  return db
+    .select({
+      ...getTableColumns(products),
+      stockLevelThousandths: sql<number>`coalesce(sum(case ${movements.type}
+        when 'receipt' then ${movements.quantityThousandths}
+        when 'write-off' then -${movements.quantityThousandths}
+      end), 0)`,
+    })
+    .from(products)
+    .leftJoin(movements, eq(movements.productId, products.id))
+    .groupBy(products.id);
 }
 
 function parseText(
@@ -92,7 +105,12 @@ function parseUnit(value: unknown): Product['unit'] {
   return unit;
 }
 
-function toView({ id, name, sku, unit }: Product): ProductView {
-  // Movements do not exist yet, so nothing can change the stock level.
-  return { id, name, sku, unit, stockLevel: 0 };
+function toView({
+  id,
+  name,
+  sku,
+  unit,
+  stockLevelThousandths,
+}: Product & { stockLevelThousandths: number }): ProductView {
+  return { id, name, sku, unit, stockLevel: fromThousandths(stockLevelThousandths) };
 }

@@ -1,11 +1,18 @@
 import express, { Router, type ErrorRequestHandler } from 'express';
 import type { Db } from '../../db/client.js';
 import {
+  InvalidMovementError,
+  listMovements,
+  parseMovementInput,
+  recordReceipt,
+} from './movements.js';
+import {
   createProduct,
   findProduct,
   InvalidProductError,
   listProducts,
   parseProductInput,
+  type ProductView,
   SkuTakenError,
 } from './products.js';
 
@@ -25,18 +32,45 @@ export function createProductsRouter(db: Db): Router {
   });
 
   router.get('/products/:id', (req, res) => {
-    const id = parseId(req.params.id);
-    const product = id === undefined ? undefined : findProduct(db, id);
-    if (!product) {
-      res.status(404).json(PRODUCT_NOT_FOUND);
-      return;
-    }
-    res.status(200).json(product);
+    res.status(200).json(getProduct(db, req.params.id));
+  });
+
+  router.post('/products/:id/receipts', express.json(), (req, res) => {
+    // Takes the write lock before the read, so the unit cannot change between the check of the
+    // quantity and the insert. `db` has one connection, so its queries here are in the transaction.
+    const movement = db.transaction(
+      () => {
+        const product = getProduct(db, req.params.id);
+        const input = parseMovementInput(req.body ?? {}, product.unit);
+        return recordReceipt(db, product.id, res.locals.worker, input);
+      },
+      { behavior: 'immediate' },
+    );
+    res.status(201).json(movement);
+  });
+
+  router.get('/products/:id/movements', (req, res) => {
+    const product = getProduct(db, req.params.id);
+    res.status(200).json({ movements: listMovements(db, product.id) });
   });
 
   router.use(handleProductError);
 
   return router;
+}
+
+class ProductNotFoundError extends Error {
+  override name = 'ProductNotFoundError';
+}
+
+/** Throws `ProductNotFoundError` for an unknown or invalid id. */
+function getProduct(db: Db, rawId: string): ProductView {
+  const id = parseId(rawId);
+  const product = id === undefined ? undefined : findProduct(db, id);
+  if (!product) {
+    throw new ProductNotFoundError();
+  }
+  return product;
 }
 
 /** Accepts only the form in which the API shows ids, so `01` or `1.0` is not an id. */
@@ -45,7 +79,7 @@ function parseId(value: string): number | undefined {
 }
 
 const handleProductError: ErrorRequestHandler = (error, _req, res, next) => {
-  if (error instanceof InvalidProductError) {
+  if (error instanceof InvalidProductError || error instanceof InvalidMovementError) {
     res.status(400).json({ error: error.message });
     return;
   }
@@ -53,8 +87,8 @@ const handleProductError: ErrorRequestHandler = (error, _req, res, next) => {
     res.status(409).json({ error: error.message });
     return;
   }
-  if (error instanceof URIError) {
-    // The id in the path has invalid percent-encoding, such as `/products/%`.
+  // A `URIError` means that the id has invalid percent-encoding, such as `/products/%`.
+  if (error instanceof ProductNotFoundError || error instanceof URIError) {
     res.status(404).json(PRODUCT_NOT_FOUND);
     return;
   }

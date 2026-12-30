@@ -2,7 +2,7 @@
 
 Inventory management API for a small shop.
 
-Signed-in workers can create products and see them with their stock levels. Receipts and write-offs do not exist yet, so every stock level is 0.
+Signed-in workers can create products, record receipts, and see stock levels and the movement history of each product. Write-offs do not exist yet.
 
 ## Stack
 
@@ -110,7 +110,7 @@ Every product endpoint requires authentication. A product looks like this:
 { "id": 1, "name": "Green tea", "sku": "TEA-1", "unit": "pcs", "stockLevel": 0 }
 ```
 
-`stockLevel` is the quantity in the warehouse now. It is always 0 until movements are added.
+`stockLevel` is the quantity in the warehouse now. It is not stored: the API calculates it from the movements of the product (see [ADR 0003](docs/adr/0003-stock-level-from-immutable-movements.md)).
 
 ### `POST /products`
 
@@ -139,6 +139,43 @@ Returns all products, sorted by name without regard to letter case, then by SKU.
 - `200` with the product.
 - `404 {"error":"Product not found"}`: the id is unknown or invalid.
 
+### Movements
+
+Every movement endpoint requires authentication. Movements cannot be changed or deleted. A movement looks like this:
+
+```json
+{
+  "id": 1,
+  "type": "receipt",
+  "quantity": 1.5,
+  "note": "Shelf A",
+  "createdAt": "2026-01-15T08:00:00.000Z",
+  "worker": { "id": 1, "username": "ivan" }
+}
+```
+
+`worker` is the worker of the session that recorded the movement. `createdAt` is the server time. A request cannot set either of them.
+
+### `POST /products/:id/receipts`
+
+Records a quantity that entered the warehouse. The stock level grows by this quantity. Request body: `{"quantity": 1.5, "note": "..."}`.
+
+- `quantity`: a number (not a string) greater than 0 and at most 1,000,000, with at most 3 decimal places. For a product counted in `pcs` it must be a whole number.
+- `note`: optional, at most 500 characters. Spaces around it are removed. A missing or empty note is shown as `null`.
+
+Responses:
+
+- `201` with the movement.
+- `400 {"error":"..."}`: a field is missing or invalid, or the body is not valid JSON. Nothing is recorded.
+- `404 {"error":"Product not found"}`: the product id is unknown or invalid.
+
+### `GET /products/:id/movements`
+
+Returns all movements of the product, newest first. Movements with the same time are sorted by id, highest first.
+
+- `200 {"movements":[...]}`. The list is empty when the product has no movements.
+- `404 {"error":"Product not found"}`: the product id is unknown or invalid.
+
 ### Other responses
 
 With a valid session, unknown routes return `404 {"error":"Not Found"}`. Unhandled errors return `500 {"error":"Internal Server Error"}`.
@@ -158,7 +195,7 @@ src/
     test-db.ts      in-memory database for tests
   modules/
     auth/           login, logout, current worker, session check for all other routes
-    stock/          products
+    stock/          products, receipts, movement history
     <feature>/      one folder per feature; tests sit next to the code
 drizzle/            generated SQL migrations
 ```
