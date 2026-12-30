@@ -2,7 +2,7 @@
 
 Inventory management API for a small shop.
 
-The project is currently a skeleton: an Express server, a SQLite database through Drizzle, automated tests and a `GET /health` endpoint. It has no business logic yet.
+Signed-in workers can create products and see them with their stock levels. Receipts and write-offs do not exist yet, so every stock level is 0.
 
 ## Stack
 
@@ -102,6 +102,45 @@ Checks that the server is running and the database answers a query.
 - `200 {"status":"ok"}`: everything works.
 - `503 {"status":"error"}`: the database is unavailable.
 
+### Products
+
+Every product endpoint requires authentication. A product looks like this:
+
+```json
+{ "id": 1, "name": "Green tea", "sku": "TEA-1", "unit": "pcs", "stockLevel": 0 }
+```
+
+`stockLevel` is the quantity in the warehouse now. It is always 0 until movements are added.
+
+### `POST /products`
+
+Creates a product. Request body: `{"name": "...", "sku": "...", "unit": "..."}`.
+
+- `name`: 1 to 200 characters. Several products can have the same name.
+- `sku`: 1 to 64 characters, unique. It is stored in upper case, so letter case does not matter.
+- `unit`: one of `pcs`, `kg`, `g`, `l`, `ml`, `m`.
+
+Spaces around `name` and `sku` are removed.
+
+Responses:
+
+- `201` with the product.
+- `400 {"error":"..."}`: a field is missing or invalid, or the body is not valid JSON.
+- `409 {"error":"..."}`: another product has this SKU.
+
+### `GET /products`
+
+Returns all products, sorted by name without regard to letter case, then by SKU.
+
+- `200 {"products":[...]}`. The list is empty when there are no products.
+
+### `GET /products/:id`
+
+- `200` with the product.
+- `404 {"error":"Product not found"}`: the id is unknown or invalid.
+
+### Other responses
+
 With a valid session, unknown routes return `404 {"error":"Not Found"}`. Unhandled errors return `500 {"error":"Internal Server Error"}`.
 
 ## Project structure
@@ -119,6 +158,7 @@ src/
     test-db.ts      in-memory database for tests
   modules/
     auth/           login, logout, current worker, session check for all other routes
+    stock/          products
     <feature>/      one folder per feature; tests sit next to the code
 drizzle/            generated SQL migrations
 ```

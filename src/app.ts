@@ -4,6 +4,7 @@ import { createAuthRouter } from './modules/auth/auth.router.js';
 import { createLoginRouter } from './modules/auth/login.router.js';
 import { requireSession } from './modules/auth/require-session.js';
 import { createHealthRouter } from './modules/health/health.router.js';
+import { createProductsRouter } from './modules/stock/products.router.js';
 
 export interface AppDeps {
   db: Db;
@@ -20,6 +21,7 @@ export function createApp({ db, sessionTtlHours }: AppDeps): Express {
   // Everything mounted below requires a valid session. Mount new routers here.
   app.use(requireSession(db));
   app.use(createAuthRouter(db));
+  app.use(createProductsRouter(db));
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Not Found' });

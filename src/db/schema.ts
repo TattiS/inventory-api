@@ -20,5 +20,17 @@ export const sessions = sqliteTable('sessions', {
   expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
 });
 
+export const UNITS = ['pcs', 'kg', 'g', 'l', 'ml', 'm'] as const;
+
+export const products = sqliteTable('products', {
+  id: integer('id').primaryKey(),
+  name: text('name').notNull(),
+  /** Always stored trimmed and in upper case. */
+  sku: text('sku').notNull().unique(),
+  unit: text('unit', { enum: UNITS }).notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+});
+
 export type Worker = typeof workers.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
+export type Product = typeof products.$inferSelect;
