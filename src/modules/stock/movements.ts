@@ -1,6 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import type { Db } from '../../db/client.js';
 import { movements, workers, type Movement, type Product, type Worker } from '../../db/schema.js';
+import type { ProductView } from './products.js';
 import { fromThousandths, toThousandths } from './quantity.js';
 
 const MAX_QUANTITY = 1_000_000;
@@ -22,6 +23,15 @@ export class InvalidMovementError extends Error {
   override name = 'InvalidMovementError';
 }
 
+/** A write-off is larger than the stock level. The message is safe to show. */
+export class InsufficientStockError extends Error {
+  override name = 'InsufficientStockError';
+
+  constructor(readonly stockLevel: number) {
+    super('Insufficient stock');
+  }
+}
+
 /**
  * Checks and normalizes untrusted input for a product counted in `unit`.
  * Throws `InvalidMovementError` if it breaks a rule.
@@ -36,15 +46,30 @@ export function parseMovementInput(
   };
 }
 
-export function recordReceipt(
+/**
+ * Throws `InsufficientStockError` if a write-off is larger than the stock level of `product`.
+ * Read `product` in the same `BEGIN IMMEDIATE` transaction, so that its stock level is current.
+ */
+export function recordMovement(
   db: Db,
-  productId: number,
+  type: Movement['type'],
+  product: Pick<ProductView, 'id' | 'stockLevel'>,
   worker: Author,
   input: MovementInput,
 ): MovementView {
+  // Exact: both sides are whole thousandths converted in the same way.
+  if (type === 'write-off' && fromThousandths(input.quantityThousandths) > product.stockLevel) {
+    throw new InsufficientStockError(product.stockLevel);
+  }
   const movement = db
     .insert(movements)
-    .values({ ...input, productId, workerId: worker.id, type: 'receipt', createdAt: new Date() })
+    .values({
+      ...input,
+      productId: product.id,
+      workerId: worker.id,
+      type,
+      createdAt: new Date(),
+    })
     .returning()
     .get();
   return toView(movement, worker);

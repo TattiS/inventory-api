@@ -2,7 +2,7 @@
 
 Inventory management API for a small shop.
 
-Signed-in workers can create products, record receipts, and see stock levels and the movement history of each product. Write-offs do not exist yet.
+Signed-in workers can create products, record receipts and write-offs, and see stock levels and the movement history of each product.
 
 ## Stack
 
@@ -141,7 +141,7 @@ Returns all products, sorted by name without regard to letter case, then by SKU.
 
 ### Movements
 
-Every movement endpoint requires authentication. Movements cannot be changed or deleted. A movement looks like this:
+Every movement endpoint requires authentication. Movements cannot be changed or deleted: to correct a mistake, record an opposite movement and explain it in the note. A movement looks like this:
 
 ```json
 {
@@ -154,7 +154,7 @@ Every movement endpoint requires authentication. Movements cannot be changed or 
 }
 ```
 
-`worker` is the worker of the session that recorded the movement. `createdAt` is the server time. A request cannot set either of them.
+`type` is `receipt` or `write-off`. `worker` is the worker of the session that recorded the movement. `createdAt` is the server time. A request cannot set either of them.
 
 ### `POST /products/:id/receipts`
 
@@ -168,6 +168,15 @@ Responses:
 - `201` with the movement.
 - `400 {"error":"..."}`: a field is missing or invalid, or the body is not valid JSON. Nothing is recorded.
 - `404 {"error":"Product not found"}`: the product id is unknown or invalid.
+
+### `POST /products/:id/write-offs`
+
+Records a quantity that left the warehouse for any reason, including a sale. The stock level falls by this quantity and can reach 0, but it is never negative. The request body and its rules are the same as for a receipt.
+
+- `201` with the movement.
+- `400 {"error":"..."}`: a field is missing or invalid, or the body is not valid JSON. Nothing is recorded.
+- `404 {"error":"Product not found"}`: the product id is unknown or invalid.
+- `409 {"error":"Insufficient stock","stockLevel":5}`: the quantity is larger than the current stock level, which the response shows. Nothing is recorded.
 
 ### `GET /products/:id/movements`
 
@@ -195,7 +204,7 @@ src/
     test-db.ts      in-memory database for tests
   modules/
     auth/           login, logout, current worker, session check for all other routes
-    stock/          products, receipts, movement history
+    stock/          products, receipts, write-offs, movement history
     <feature>/      one folder per feature; tests sit next to the code
 drizzle/            generated SQL migrations
 ```

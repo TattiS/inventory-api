@@ -46,6 +46,13 @@ function postReceipt(productId: number | string, body?: object, token = ivan) {
     .send(body);
 }
 
+function postWriteOff(productId: number | string, body?: object) {
+  return request(app)
+    .post(`/products/${productId}/write-offs`)
+    .auth(ivan, { type: 'bearer' })
+    .send(body);
+}
+
 describe('POST /products/:id/receipts', () => {
   it('records a receipt with the server time and the worker of the session', async () => {
     const id = await createProduct('TEA-1', 'kg');
@@ -161,6 +168,142 @@ describe('POST /products/:id/receipts', () => {
   });
 });
 
+describe('POST /products/:id/write-offs', () => {
+  it('records a write-off with the server time and the worker of the session', async () => {
+    const id = await createProduct('TEA-1', 'kg');
+    await postReceipt(id, { quantity: 5 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime('2026-01-15T08:00:00.000Z');
+
+    const response = await postWriteOff(id, {
+      quantity: 1.5,
+      note: ' sold ',
+      type: 'receipt',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      worker: { id: 1, username: 'olena' },
+      workerId: 1,
+    });
+
+    expect(response.status).toBe(201);
+    expect(response.body).toEqual({
+      id: expect.any(Number),
+      type: 'write-off',
+      quantity: 1.5,
+      note: 'sold',
+      createdAt: '2026-01-15T08:00:00.000Z',
+      worker: { id: expect.any(Number), username: 'ivan' },
+    });
+    expect((await get(`/products/${id}`)).body.stockLevel).toBe(3.5);
+  });
+
+  it('leaves 0 after a write-off of the exact fractional stock level', async () => {
+    const id = await createProduct('TEA-1', 'kg');
+    await postReceipt(id, { quantity: 0.1 });
+    await postReceipt(id, { quantity: 0.2 });
+
+    const response = await postWriteOff(id, { quantity: 0.3 });
+
+    expect(response.status).toBe(201);
+    expect((await get(`/products/${id}`)).body.stockLevel).toBe(0);
+  });
+
+  it.each([
+    ['without any receipts', [], 0.001, 0],
+    ['by one thousandth', [0.1, 0.2], 0.301, 0.3],
+    ['by a whole number', [5], 6, 5],
+  ])(
+    'rejects a write-off larger than the stock level %s',
+    async (_case, receipts, quantity, stockLevel) => {
+      const id = await createProduct('TEA-1', 'kg');
+      for (const received of receipts) {
+        await postReceipt(id, { quantity: received });
+      }
+      const history = (await get(`/products/${id}/movements`)).body;
+
+      const response = await postWriteOff(id, { quantity });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toEqual({ error: 'Insufficient stock', stockLevel });
+      expect((await get(`/products/${id}`)).body.stockLevel).toBe(stockLevel);
+      expect((await get(`/products/${id}/movements`)).body).toEqual(history);
+    },
+  );
+
+  it('does not count the stock level of other products', async () => {
+    const tea = await createProduct('TEA-1', 'pcs');
+    const other = await createProduct('TEA-2', 'pcs');
+    await postReceipt(other, { quantity: 10 });
+
+    const response = await postWriteOff(tea, { quantity: 1 });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: 'Insufficient stock', stockLevel: 0 });
+  });
+
+  it('corrects a mistake in a receipt and in a write-off with an opposite movement', async () => {
+    const id = await createProduct('TEA-1', 'pcs');
+    await postReceipt(id, { quantity: 50 });
+    await postWriteOff(id, { quantity: 45, note: 'received 5, not 50' });
+    await postWriteOff(id, { quantity: 3 });
+    await postReceipt(id, { quantity: 2, note: 'sold 1, not 3' });
+
+    expect((await get(`/products/${id}`)).body.stockLevel).toBe(4);
+    const history = await get(`/products/${id}/movements`);
+    expect(
+      history.body.movements.map((movement: { type: string; quantity: number }) => [
+        movement.type,
+        movement.quantity,
+      ]),
+    ).toEqual([
+      ['receipt', 2],
+      ['write-off', 3],
+      ['write-off', 45],
+      ['receipt', 50],
+    ]);
+  });
+
+  // The stock level is high enough, so only the input rules can reject these.
+  it.each([
+    ['no body', 'kg', undefined],
+    ['a quantity sent as a string', 'kg', { quantity: '5' }],
+    ['a zero quantity', 'kg', { quantity: 0 }],
+    ['a negative quantity', 'kg', { quantity: -1 }],
+    ['a quantity just above the limit', 'kg', { quantity: 1_000_000.001 }],
+    ['a quantity with 4 decimal places', 'kg', { quantity: 1.0005 }],
+    ['a fractional quantity of pieces', 'pcs', { quantity: 1.5 }],
+    ['a note of 501 characters', 'kg', { quantity: 1, note: 'n'.repeat(501) }],
+  ])('returns 400 and records nothing for %s', async (_case, unit, body) => {
+    const id = await createProduct('TEA-1', unit);
+    await postReceipt(id, { quantity: 1_000_000 });
+    await postReceipt(id, { quantity: 1_000_000 });
+
+    const response = await postWriteOff(id, body);
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: expect.any(String) });
+    expect((await get(`/products/${id}`)).body.stockLevel).toBe(2_000_000);
+  });
+
+  it('shows an empty note as null', async () => {
+    const id = await createProduct('TEA-1', 'pcs');
+    await postReceipt(id, { quantity: 1 });
+
+    const response = await postWriteOff(id, { quantity: 1, note: '  ' });
+
+    expect(response.status).toBe(201);
+    expect(response.body.note).toBeNull();
+  });
+
+  it.each(['2', '0', 'abc', '%'])('returns 404 for the product id "%s"', async (id) => {
+    await createProduct('TEA-1', 'pcs');
+
+    const response = await postWriteOff(id, { quantity: 1 });
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'Product not found' });
+  });
+});
+
 describe('GET /products/:id/movements', () => {
   it('returns an empty list for a product without movements', async () => {
     const tea = await createProduct('TEA-1', 'pcs');
@@ -237,6 +380,7 @@ describe('GET /products/:id/movements', () => {
 describe('movements without a valid session', () => {
   it.each([
     ['post', 'receipts'],
+    ['post', 'write-offs'],
     ['get', 'movements'],
   ] as const)('returns 401 for %s %s', async (method, path) => {
     const id = await createProduct('TEA-1', 'pcs');

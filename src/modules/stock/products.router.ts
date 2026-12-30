@@ -1,10 +1,12 @@
-import express, { Router, type ErrorRequestHandler } from 'express';
+import express, { Router, type ErrorRequestHandler, type RequestHandler } from 'express';
 import type { Db } from '../../db/client.js';
+import type { Movement } from '../../db/schema.js';
 import {
+  InsufficientStockError,
   InvalidMovementError,
   listMovements,
   parseMovementInput,
-  recordReceipt,
+  recordMovement,
 } from './movements.js';
 import {
   createProduct,
@@ -35,19 +37,9 @@ export function createProductsRouter(db: Db): Router {
     res.status(200).json(getProduct(db, req.params.id));
   });
 
-  router.post('/products/:id/receipts', express.json(), (req, res) => {
-    // Takes the write lock before the read, so the unit cannot change between the check of the
-    // quantity and the insert. `db` has one connection, so its queries here are in the transaction.
-    const movement = db.transaction(
-      () => {
-        const product = getProduct(db, req.params.id);
-        const input = parseMovementInput(req.body ?? {}, product.unit);
-        return recordReceipt(db, product.id, res.locals.worker, input);
-      },
-      { behavior: 'immediate' },
-    );
-    res.status(201).json(movement);
-  });
+  router.post('/products/:id/receipts', express.json(), postMovement(db, 'receipt'));
+
+  router.post('/products/:id/write-offs', express.json(), postMovement(db, 'write-off'));
 
   router.get('/products/:id/movements', (req, res) => {
     const product = getProduct(db, req.params.id);
@@ -57,6 +49,23 @@ export function createProductsRouter(db: Db): Router {
   router.use(handleProductError);
 
   return router;
+}
+
+function postMovement(db: Db, type: Movement['type']): RequestHandler<{ id: string }> {
+  return (req, res) => {
+    // Takes the write lock before the read, so neither the unit nor the stock level can change
+    // between the checks and the insert. `db` has one connection, so its queries here are in the
+    // transaction.
+    const movement = db.transaction(
+      () => {
+        const product = getProduct(db, req.params.id);
+        const input = parseMovementInput(req.body ?? {}, product.unit);
+        return recordMovement(db, type, product, res.locals.worker, input);
+      },
+      { behavior: 'immediate' },
+    );
+    res.status(201).json(movement);
+  };
 }
 
 class ProductNotFoundError extends Error {
@@ -85,6 +94,10 @@ const handleProductError: ErrorRequestHandler = (error, _req, res, next) => {
   }
   if (error instanceof SkuTakenError) {
     res.status(409).json({ error: error.message });
+    return;
+  }
+  if (error instanceof InsufficientStockError) {
+    res.status(409).json({ error: error.message, stockLevel: error.stockLevel });
     return;
   }
   // A `URIError` means that the id has invalid percent-encoding, such as `/products/%`.
